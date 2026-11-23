@@ -49,6 +49,12 @@ dependencies {
 	annotationProcessor 'org.projectlombok:lombok'
 
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	// 트랜잭션/flush 순서처럼 실제 PostgreSQL 동작에 기대는 회귀 테스트용. 테스트마다
+	// docker-compose와 같은 pgvector 이미지를 새로 띄워 Flyway로 스키마를 만들므로 로컬 DB를
+	// 건드리지 않는다. 버전은 Spring Boot BOM이 관리한다.
+	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+	testImplementation 'org.testcontainers:junit-jupiter'
+	testImplementation 'org.testcontainers:postgresql'
 }
 
 tasks.named('test') {
