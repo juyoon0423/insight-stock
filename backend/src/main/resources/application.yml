@@ -20,6 +20,9 @@ spring:
       # (실측 확인)이고 목표 동시 사용자 10~50명을 큐잉 없이 받아내면서 한도 안에 headroom을
       # 남기는 값으로 50을 선택(docs/loadtest.md 참고). 평소에는 이 DB를 백엔드 인스턴스 하나만
       # 쓰지만, Blue-Green 전환 구간(docs/deploy.md 15절)에는 두 인스턴스가 동시에 뜬다.
+      # (2026-11-24 정정: 그 실패의 원인은 풀 크기가 아니라 search() 전체에 걸린 트랜잭션이었다 -
+      # 요청 스레드가 커넥션을 쥔 채 벡터 태스크를 기다리는 교착. 트랜잭션을 좁힌 뒤에는 풀 10으로도
+      # 같은 부하를 100% 처리했다. 값은 Blue-Green 합계 문제와 함께 다시 정한다. docs/loadtest.md "후속 검증")
       maximum-pool-size: 50
       # 지정하지 않으면 HikariCP가 maximum-pool-size와 같은 값(50)으로 맞춰서, 트래픽이 없는
       # 인스턴스도 기동 직후 커넥션 50개를 채워 계속 쥔다. 그러면 Blue-Green 전환 중에
@@ -32,6 +35,15 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
+    # OSIV(Open Session In View)를 끈다. 기본값(true)이면 웹 요청에서 처음 커넥션을 잡은 순간부터
+    # 응답을 다 쓸 때까지 그 커넥션을 쥔다 - 트랜잭션이 끝난 뒤에도 놓지 않는다(2026-11-24 실측,
+    # docs/loadtest.md "후속 검증"). 끄면 트랜잭션이 끝날 때 바로 반납한다. 특히 /answers는 검색 뒤에
+    # LLM을 수 초 기다리는데, 켜 두면 그동안 hydrate에서 잡은 커넥션을 계속 쥐게 된다.
+    # 끄기 전에 트랜잭션 밖 지연 로딩에 기대는 API가 없는지 확인했다: 알림/관심종목 목록은 fetch
+    # join, 관심종목 등록은 트랜잭션 안에서 company를 조회해 둔 엔티티, 검색/답변은 트랜잭션 안에서
+    # DTO(RankedChunk)로 바꿔 내보낸다. 새 API가 컨트롤러에서 연관 엔티티를 읽어야 하면
+    # 서비스 트랜잭션 안에서 DTO로 바꾸거나 fetch join으로 가져올 것(LazyInitializationException).
+    open-in-view: false
   elasticsearch:
     uris: http://localhost:9200
 
@@ -159,6 +171,9 @@ hybrid-search:
     # 스레드풀 단에서 또 직렬화된다. "벡터용 50 + 키워드용 50"이 동시에 돌 수 있도록
     # Hikari 풀의 2배로 잡았다 - I/O 대기가 대부분이라 CPU 코어 수보다 많아도 안전하다
     # (docs/loadtest.md 참고).
+    # (2026-11-24 정정: "벡터 태스크만 커넥션을 점유"와 "4가 병목"은 틀린 전제였다 - 트랜잭션을
+    # 좁힌 뒤에는 4로도 30 VU를 100% 처리했다. 값은 그대로 두고 다시 정할 때 docs/loadtest.md
+    # "후속 검증"의 숫자를 근거로 쓴다.)
     pool-size: 100
   dedup:
     # content가 완전히 동일한(공백만 다른 것도 포함) 청크를 대표 1건으로 합칠지 여부.
