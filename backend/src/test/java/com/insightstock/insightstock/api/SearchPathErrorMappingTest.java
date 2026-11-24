@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
 
 // 검색 경로(/search, /answers)에서 질의 임베딩이 실패했을 때의 HTTP 응답을 검증한다.
 // GlobalExceptionHandlerTest는 예외를 컨트롤러에서 직접 던지지만, 실제 경로에서는
@@ -50,7 +51,7 @@ class SearchPathErrorMappingTest {
 
         HybridSearchService hybridSearchService = new HybridSearchService(
                 keywordSearchService, vectorSearchService, new RrfFuser(), mock(ChunkRepository.class),
-                searchExecutor, 50, 60, true);
+                searchExecutor, 50, 60, true, mock(PlatformTransactionManager.class));
         AnswerService answerService = new AnswerService(
                 hybridSearchService, new PromptBuilder(), mock(ChatCompletionClient.class), new CitationParser(),
                 mock(AnswerAuditLogger.class), 10, "test-model");

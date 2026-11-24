@@ -21,7 +21,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 // KeywordSearchService(BM25)와 VectorSearchService(cosine)를 병렬로 실행하고 RRF로
 // 융합한다. 두 검색은 서로 독립이라 CompletableFuture로 동시에 실행해 지연시간을
@@ -31,7 +32,13 @@ import org.springframework.transaction.annotation.Transactional;
 // top-K만 hydrate했지만, 중복 제거(dedupByContent)를 하려면 top-K로 자르기 전에
 // content가 있어야 판정이 가능해서 순서를 바꿨다(dart-findings.md 2026-07-23 참고 -
 // 같은 문구가 여러 공시에 반복되는 사례를 발견). hydrate 시 Disclosure/Company까지
-// 지연 로딩으로 접근하므로 메서드 전체를 읽기 전용 트랜잭션으로 묶어 세션을 유지한다.
+// 지연 로딩으로 접근하므로 그 구간은 읽기 전용 트랜잭션으로 묶어 세션을 유지한다.
+//
+// 트랜잭션은 hydrate 구간에만 건다. 예전에는 search() 전체에 @Transactional(readOnly = true)가
+// 있어서, 요청 스레드가 트랜잭션 시작과 함께 커넥션을 잡은 채 join()으로 ES/임베딩/벡터 검색을
+// 기다렸고, 그동안 벡터 태스크가 커넥션을 하나 더 요청했다(검색 1건당 동시 2개). 풀이 작으면
+// 요청 스레드들이 커넥션을 전부 쥐고 벡터 태스크는 커넥션을 못 받아 30초 타임아웃까지 멈췄다
+// (풀 1이면 단 한 건으로도 재현). 실측과 수정 전후 비교는 docs/loadtest.md "후속 검증" 참고.
 @Service
 public class HybridSearchService {
 
@@ -45,6 +52,9 @@ public class HybridSearchService {
     private final int candidateSize;
     private final int rrfK;
     private final boolean dedupEnabled;
+    // hydrate 구간 전용. search() 전체가 아니라 DB 조회 구간에만 커넥션을 잡게 하려고
+    // 선언형(@Transactional) 대신 범위를 코드로 정하는 TransactionTemplate을 쓴다.
+    private final TransactionTemplate readOnlyTransaction;
 
     public HybridSearchService(
             KeywordSearchService keywordSearchService,
@@ -54,7 +64,8 @@ public class HybridSearchService {
             @Qualifier("searchExecutor") Executor searchExecutor,
             @Value("${hybrid-search.candidate-size}") int candidateSize,
             @Value("${hybrid-search.rrf-k}") int rrfK,
-            @Value("${hybrid-search.dedup.enabled}") boolean dedupEnabled) {
+            @Value("${hybrid-search.dedup.enabled}") boolean dedupEnabled,
+            PlatformTransactionManager transactionManager) {
         this.keywordSearchService = keywordSearchService;
         this.vectorSearchService = vectorSearchService;
         this.rrfFuser = rrfFuser;
@@ -63,9 +74,11 @@ public class HybridSearchService {
         this.candidateSize = candidateSize;
         this.rrfK = rrfK;
         this.dedupEnabled = dedupEnabled;
+        this.readOnlyTransaction = new TransactionTemplate(transactionManager);
+        this.readOnlyTransaction.setReadOnly(true);
     }
 
-    @Transactional(readOnly = true)
+    // 트랜잭션 없이 시작한다 - 여기서 커넥션을 잡으면 join() 동안 쥐고 있게 된다(위 클래스 주석).
     public List<RankedChunk> search(String queryText, int topK) {
         CompletableFuture<List<KeywordMatch>> keywordFuture = CompletableFuture.supplyAsync(
                 () -> keywordSearchService.search(queryText, candidateSize), searchExecutor);
@@ -75,6 +88,12 @@ public class HybridSearchService {
 
         List<RrfScore> fused = rrfFuser.fuse(keywordFuture.join(), vectorFuture.join(), rrfK);
 
+        // DB 조회와 지연 로딩(Disclosure/Company)은 이 안에서 끝낸다. 밖으로 나가는 것은
+        // 엔티티가 아니라 RankedChunk(DTO)라 트랜잭션이 끝난 뒤 지연 로딩이 일어날 일이 없다.
+        return readOnlyTransaction.execute(status -> hydrate(fused, topK));
+    }
+
+    private List<RankedChunk> hydrate(List<RrfScore> fused, int topK) {
         List<Long> fusedIds = fused.stream().map(RrfScore::chunkId).toList();
         Map<Long, Chunk> chunkById = chunkRepository.findAllById(fusedIds).stream()
                 .collect(Collectors.toMap(Chunk::getId, chunk -> chunk));

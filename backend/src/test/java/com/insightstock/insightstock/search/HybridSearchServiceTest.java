@@ -17,6 +17,7 @@ import com.insightstock.insightstock.search.dto.RankedChunk;
 import com.insightstock.insightstock.search.dto.VectorMatch;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
 
 // 검색 두 갈래(ES/pgvector)와 DB 조회를 대역으로 바꿔 융합 이후의 조립 로직만 검증한다(비용 0).
 class HybridSearchServiceTest {
@@ -26,7 +27,9 @@ class HybridSearchServiceTest {
     private final ChunkRepository chunkRepository = mock(ChunkRepository.class);
     // 같은 스레드에서 바로 실행 - 병렬성 자체는 이 테스트의 관심사가 아니다.
     private final HybridSearchService hybridSearchService = new HybridSearchService(
-            keywordSearchService, vectorSearchService, new RrfFuser(), chunkRepository, Runnable::run, 50, 60, true);
+            keywordSearchService, vectorSearchService, new RrfFuser(), chunkRepository, Runnable::run, 50, 60, true,
+            // 트랜잭션 경계는 이 테스트의 관심사가 아니라 아무 일도 하지 않는 대역을 넘긴다.
+            mock(PlatformTransactionManager.class));
 
     @Test
     void 검색_인덱스에만_있고_DB에_없는_청크는_빼고_나머지로_응답한다() {
